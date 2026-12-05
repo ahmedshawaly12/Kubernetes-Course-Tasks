@@ -1,0 +1,50 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: webapp-developer
+  namespace: webapp-stack
+rules:
+  # Core API resources
+  - apiGroups: [""]
+    resources:
+      - pods
+      - services
+      - configmaps
+      - secrets
+      - persistentvolumeclaims
+    verbs: ["*"]
+
+  # Apps API resources
+  - apiGroups: ["apps"]
+    resources:
+      - deployments
+      - replicasets
+    verbs: ["*"]
+
+  # Networking API resources
+  - apiGroups: ["networking.k8s.io"]
+    resources:
+      - networkpolicies
+      - ingresses
+    verbs: ["*"]
+
+  # Pod logs
+  - apiGroups: [""]
+    resources:
+      - pods/log
+    verbs: ["get"]
+
+  # Pod subresources
+  - apiGroups: [""]
+    resources:
+      - pods/exec
+      - pods/attach
+      - pods/portforward
+    verbs: ["get", "create"]
+
+  # Events and endpoints
+  - apiGroups: [""]
+    resources:
+      - events
+      - endpoints
+    verbs: ["get", "list", "watch"]

@@ -1,0 +1,363 @@
+---
+# Source: webapp-stack/templates/mysql-network-policy.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mysql-allow-app
+  namespace: webapp-stack
+
+spec:
+  podSelector:
+    matchLabels:
+      app: mysql
+
+  policyTypes:
+    - Ingress
+
+  ingress:
+    - from:
+        # Allow application Pods
+        - podSelector:
+            matchLabels:
+              app: webapp-api
+
+        # Allow MySQL replication traffic
+        - podSelector:
+            matchLabels:
+              app: mysql
+
+      ports:
+        - protocol: TCP
+          port: 3306
+
+          
+---
+# Source: webapp-stack/templates/mysql-secret.yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: mysql-secret
+  namespace: webapp-stack
+type: Opaque
+stringData:
+  root-password: rootpass123
+  app-user: webapp
+  app-password: webapp123
+  replication-password: repl123
+  
+---
+# Source: webapp-stack/templates/webapp-config.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: webapp-config
+  namespace: webapp-stack
+data:
+  APP_TITLE: "hello in MLOPS MENA COMMUNITY"
+  APP_ENV: dev
+  MYSQL_WRITE_HOST: mysql-write
+  MYSQL_READ_HOST: mysql-read
+  MYSQL_PORT: "3306"
+  MYSQL_DATABASE: webapp
+
+  
+---
+# Source: webapp-stack/templates/mysql-pv.yaml
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: mysql-pv
+spec:
+  capacity:
+    storage: "2Gi"
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: manual
+  persistentVolumeReclaimPolicy: Retain
+  hostPath:
+    path: /data/webapp-mysql
+    type: DirectoryOrCreate
+    
+  nodeAffinity:
+    required:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values:
+                - minikube-m02
+
+
+---
+# Source: webapp-stack/templates/mysql-pv.yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mysql-pvc
+  namespace: webapp-stack
+spec:
+  accessModes:
+    - ReadWriteOnce 
+  storageClassName: manual
+  resources:
+    requests:
+      storage: "2Gi"
+  volumeName: mysql-pv  
+
+
+---
+# Source: webapp-stack/templates/mysql-read.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: mysql-read
+  namespace: webapp-stack
+spec:
+  selector:
+    app: mysql
+    role: read
+  ports:
+    - port: 3306
+      targetPort: 3306
+  type: ClusterIP
+  
+---
+# Source: webapp-stack/templates/mysql-write.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: mysql-write
+  namespace: webapp-stack
+spec:
+  selector:
+    app: mysql
+    role: write
+  ports:
+    - port: 3306
+      targetPort: 3306
+  type: ClusterIP
+---
+# Source: webapp-stack/templates/mysql-read.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mysql-read
+  namespace: webapp-stack
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: mysql
+      role: read
+  template:
+    metadata:
+      labels:
+        app: mysql
+        role: read
+    spec:
+      containers:
+        - name: mysql
+          image: "webapp-mysql:task3"
+
+          livenessProbe:
+            exec:
+              command:
+                - mysqladmin
+                - ping
+                - -h
+                - localhost
+            initialDelaySeconds: 50
+            periodSeconds: 20
+
+          env:
+            - name: MYSQL_ROLE
+              value: "replica"
+
+            - name: MYSQL_SOURCE_HOST
+              value: "mysql-write"
+
+            - name: MYSQL_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mysql-secret
+                  key: root-password
+
+            - name: MYSQL_REPL_USER
+              value: "repl"
+
+            - name: MYSQL_REPL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mysql-secret
+                  key: replication-password
+
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+
+          volumeMounts:
+            - name: mysql-persistent-storage
+              mountPath: /var/lib/mysql
+              subPathExpr: read/$(POD_NAME)
+
+      volumes:
+        - name: mysql-persistent-storage
+          persistentVolumeClaim:
+            claimName: mysql-pvc
+
+
+---
+# Source: webapp-stack/templates/mysql-write.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mysql-write
+  namespace: webapp-stack
+spec:
+  replicas:  1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: mysql
+      role: write
+  template:
+    metadata:
+      labels:
+        app: mysql
+        role: write
+    spec:
+      containers:
+        - name: mysql
+          image: "webapp-mysql:task3"
+
+          livenessProbe:
+            exec:
+              command:
+                - mysqladmin
+                - ping
+                - -h
+                - localhost
+            initialDelaySeconds: 50
+            periodSeconds: 20
+
+          env:
+            - name: MYSQL_ROLE
+              value: "source"
+
+            - name: MYSQL_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mysql-secret
+                  key: root-password
+
+            - name: MYSQL_USER
+              valueFrom:
+                secretKeyRef:
+                  name: mysql-secret
+                  key: app-user
+
+            - name: MYSQL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mysql-secret
+                  key: app-password
+
+            - name: MYSQL_DATABASE
+              valueFrom:
+                configMapKeyRef:
+                  name: webapp-config
+                  key: MYSQL_DATABASE
+
+            - name: MYSQL_REPL_USER
+              value: "repl"
+
+            - name: MYSQL_REPL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mysql-secret
+                  key: replication-password
+
+          volumeMounts:
+            - name: mysql-persistent-storage
+              mountPath: /var/lib/mysql
+              subPath: write
+
+      volumes:
+        - name: mysql-persistent-storage
+          persistentVolumeClaim:
+            claimName: mysql-pvc
+
+
+---
+# Source: webapp-stack/templates/webapp-api.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: webapp-api
+  namespace: webapp-stack
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: webapp-api
+  template:
+    metadata:
+      labels:
+        app: webapp-api
+    spec:
+      containers:
+        - name: webapp-api
+          image: "webapp-api:task3"
+
+          envFrom:
+            - configMapRef:
+                name: webapp-config
+
+          env:
+            - name: MYSQL_USER
+              valueFrom:
+                secretKeyRef:
+                  name: mysql-secret
+                  key: app-user
+
+            - name: MYSQL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mysql-secret
+                  key: app-password
+
+          ports:
+            - containerPort: 8000
+
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+
+              
+---
+# Source: webapp-stack/templates/webapp-ingress.yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: webapp-ingress
+  namespace: webapp-stack
+spec:
+  ingressClassName: nginx
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: webapp-api
+                port:
+                  number: 80
